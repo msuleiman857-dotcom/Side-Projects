@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>File Manager</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/js/all.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>  
+    <style>
+        .container { max-width: 400px; }
+        body {
+            font-family: monospace;
+            font-size: 16px; /* Adjust font size */
+            font-weight: normal; /* Adjust font weight */
+            line-height: 1.5; /* Adjust line height */
+            transition: background-color 0.5s ease, color 0.5s ease; /* Smooth transition for background and text */
+        }
+        .file-container {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .file-name {
+            flex-grow: 1; /* Allow the file name to take up remaining space */
+            word-wrap: break-word; /* Break long words */
+            white-space: normal; /* Allow text to wrap */
+            overflow-wrap: break-word; /* Ensure long words break */
+            max-width: calc(100% - 120px); /
+        }
+        .icon-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        /* Add styles for the logo */
+        .logo {
+            width: 100px; /* Adjust the size of the logo */
+            height: 100px;
+            vertical-align: middle; /* Align the logo with the text */
+            margin-right: 250px;
+            cursor: pointer; /* Make the logo clickable */
+        }
+        .header-container {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 20px; /* Space below the header */
+        }
+        /* Light mode styles */
+        body.light-mode {
+            background-color: #ffffff;
+            color: #000000;
+        }
+        body.light-mode .modal-content {
+            background-color: #ffffff;
+            color: #000000;
+            transition: background-color 0.5s ease, color 0.5s ease; /* Smooth transition for modal */
+        }
+        body.light-mode .btn-close {
+            filter: invert(1); /* Invert the close button color for better visibility */
+        }
+        /* Ensure all text and background elements transition smoothly */
+        .modal-content, .file-container, .file-name, .icon-container, .btn, .progress-bar {
+            transition: background-color 0.5s ease, color 0s ease, border-color 0.5s ease;
+        }
+    </style>
+</head>
+<body class="bg-dark text-light">
+    <div class="container mt-3">
+        <!-- Add the logo and header text -->
+        <div class="header-container">
+            <img src="{{ url_for('static', filename='logo.png') }}" alt="Logo" class="logo" id="modeToggle">
+        </div>
+
+        <form id="uploadForm" enctype="multipart/form-data" class="mb-3">
+            <input type="file" id="fileInput" class="form-control mb-2" multiple>
+            <button type="submit" class="btn btn-primary w-100">Upload</button>
+        </form>
+
+        <div class="progress mb-3" style="display: none;">
+            <div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated" style="width: 0%;"></div>
+        </div>
+        <p id="speedDisplay" class="text-center"></p>
+        <button id="cancelButton" class="btn btn-danger w-100" style="display: none;">Cancel Upload</button>
+
+        <div id="file-list">
+            {% for file in files %}
+                <div class="col-12 d-flex align-items-center mb-3 p-2 rounded file-container">
+                    <i class="fas {{ file.icon }} fa-3x text-info"></i>
+                    <div class="file-name flex-grow-1">
+                        <p class="mb-1">{{ file.name }}</p>
+                    </div>
+                    <div class="icon-container">
+                        <a href="{{ url_for('download_file', filename=file.name) }}" class="text-success">
+                            <i style="color: chartreuse;" class="fas fa-download fa-lg"></i>
+                        </a>
+                        <button class="btn text-danger delete-btn p-0" data-filename="{{ file.name }}" style="border: none; background: none;">
+                            <i class="fas fa-trash-alt fa-lg"></i>
+                        </button>
+                    </div>
+                </div>
+                <hr color="white">
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="modal fade" id="confirmDeleteModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content bg-dark text-light">
+                <div class="modal-header">
+                    <h5 class="modal-title">Confirm Deletion</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">Are you sure you want to delete this file?</div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button id="confirmDeleteBtn" class="btn btn-danger">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let xhr;
+        document.getElementById("uploadForm").addEventListener("submit", function(event) {
+            event.preventDefault();
+            let files = document.getElementById("fileInput").files;
+            if (files.length === 0) return;
+
+            let formData = new FormData();
+            for (let i = 0; i < files.length; i++) {
+                formData.append("file", files[i]);
+            }
+
+            xhr = new XMLHttpRequest();
+            xhr.open("POST", "/upload", true);
+
+            let startTime = Date.now();
+            let uploadedBytes = 0;
+
+            xhr.upload.onprogress = function(event) {
+                if (event.lengthComputable) {
+                    let percent = Math.round((event.loaded / event.total) * 100);
+                    document.querySelector(".progress").style.display = "block";
+                    document.getElementById("progressBar").style.width = percent + "%";
+                    document.getElementById("progressBar").textContent = percent + "%";
+
+                    let elapsedTime = (Date.now() - startTime) / 1000;
+                    let speed = (event.loaded - uploadedBytes) / elapsedTime / (1024 * 1024); // Convert bytes to MB
+                    uploadedBytes = event.loaded;
+                    document.getElementById("speedDisplay").textContent = `Speed: ${speed.toFixed(2)} MB/s`;
+
+                }
+            };
+
+            xhr.onload = function() {
+                if (xhr.status === 200) {
+                    loadFiles();
+                    socket.emit("file_updated");
+                }
+                document.querySelector(".progress").style.display = "none";
+                document.getElementById("speedDisplay").textContent = "";
+                document.getElementById("cancelButton").style.display = "none";
+            };
+
+            xhr.send(formData);
+            document.getElementById("cancelButton").style.display = "block";
+        });
+
+        document.getElementById("cancelButton").addEventListener("click", function() {
+            if (xhr) {
+                xhr.abort();
+                document.querySelector(".progress").style.display = "none";
+                document.getElementById("progressBar").style.width = "0%";
+                document.getElementById("progressBar").textContent = "";
+                document.getElementById("speedDisplay").textContent = "Upload Canceled";
+                document.getElementById("cancelButton").style.display = "none";
+            }
+        });
+
+        function loadFiles() {
+            fetch("/")
+                .then(response => response.text())
+                .then(html => {
+                    let parser = new DOMParser();
+                    let doc = parser.parseFromString(html, "text/html");
+                    document.getElementById("file-list").innerHTML = doc.getElementById("file-list").innerHTML;
+                    addDeleteEventListeners();
+                });
+        }
+
+        function addDeleteEventListeners() {
+            document.querySelectorAll(".delete-btn").forEach(button => {
+                button.addEventListener("click", function() {
+                    let filename = this.getAttribute("data-filename");
+                    let modalElement = document.getElementById("confirmDeleteModal");
+                    let modal = new bootstrap.Modal(modalElement);
+                    modal.show();
+
+                    document.getElementById("confirmDeleteBtn").onclick = function() {
+                        fetch(`/delete/${filename}`, { method: "POST" })
+                            .then(response => response.json())
+                            .then(data => {
+                                if (data.success) {
+                                    socket.emit("file_updated");
+                                    loadFiles();
+                                    let modalInstance = bootstrap.Modal.getInstance(modalElement);
+                                    modalInstance.hide();
+                                }
+                            });
+                    };
+                });
+            });
+        }
+
+        const socket = io();
+        socket.on("update_files", () => {
+            loadFiles();
+        });
+
+        addDeleteEventListeners();
+
+        // Light/Dark mode toggle with fade transition
+        document.getElementById("modeToggle").addEventListener("click", function() {
+            const body = document.body;
+            if (body.classList.contains("light-mode")) {
+                body.classList.remove("light-mode");
+                body.classList.add("bg-dark", "text-light");
+            } else {
+                body.classList.remove("bg-dark", "text-light");
+                body.classList.add("light-mode");
+            }
+        });
+    </script>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
